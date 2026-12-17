@@ -132,11 +132,55 @@ function _sgApplyV0521Fields(px, p) {
 
 /* ================= GALLERY LOAD & COMPLETION SYNC ================= */
 
+/* [PATCH 2026-12-17] 最近视频/生图/换人/超分：只显示本次会话生成的作品。
+ * 本次会话 = 当前浏览器标签页会话（sessionStorage 持久化，刷新不丢，关闭标签页即结束）。
+ * 会话首次成功拿到作品列表时，把当时已有的全部作品记为「历史基线」；
+ * 之后不在基线里、或同名文件被重新生成（mtime 变新）的作品才被视为本次会话产物。 */
+const GAL_SESSION_BASELINE_KEY = 'tela.gallery.sessionBaseline.v1';
+let _galSessionBaselineMem = null;
+
+function _galBaselineKey(it) {
+  return `${(it && it.kind) || ''}:${(it && (it.rel || it.name)) || ''}`;
+}
+
+function _galReadSessionBaseline() {
+  if (_galSessionBaselineMem) return _galSessionBaselineMem;
+  try {
+    const raw = globalThis.sessionStorage?.getItem?.(GAL_SESSION_BASELINE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        _galSessionBaselineMem = parsed;
+        return parsed;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function _galEnsureSessionBaseline(items) {
+  const existing = _galReadSessionBaseline();
+  if (existing) return existing;
+  const base = {};
+  for (const it of items || []) base[_galBaselineKey(it)] = Number(it?.mtime) || 0;
+  _galSessionBaselineMem = base;
+  try { globalThis.sessionStorage?.setItem?.(GAL_SESSION_BASELINE_KEY, JSON.stringify(base)); } catch {}
+  return base;
+}
+
+function _galIsSessionItem(it, base) {
+  if (!base) return true;
+  const key = _galBaselineKey(it);
+  if (!(key in base)) return true;
+  return (Number(it?.mtime) || 0) > (Number(base[key]) || 0) + 0.5;
+}
+
 export async function loadGallery() {
   try {
     const qs = galStarredOnly ? '?starred_only=true' : '';
     const data = await callApiJson('/api/gallery' + qs);
     galleryItems = data.items || [];
+    _galEnsureSessionBaseline(galleryItems);
     renderGallery();
   } catch {}
 }
@@ -529,7 +573,119 @@ export function renderStageParamsFold(kind, item) {
   bodyEl.innerHTML = promptBlock + renderGrid(shortItems) + renderGrid(longItems, 'stage-params-models');
 }
 
+/* ================= [PATCH 2026-12-17] 折叠功能 =================
+ * 「本次生成输出」舞台（换人/视频/生图/超分）与「最近生成」区块支持折叠/展开。
+ * 折叠后只保留标题栏（+ 折叠按钮）；状态存 localStorage，跨刷新保持。 */
+const TELA_FOLD_STORE_KEY = 'tela.ui.foldState.v1';
+const TELA_STAGE_KEYS = ['swap', 'video', 'image', 'upscale'];
+
+function _foldLoadState() {
+  try {
+    const v = JSON.parse(localStorage.getItem(TELA_FOLD_STORE_KEY) || '{}');
+    return (v && typeof v === 'object') ? v : {};
+  } catch { return {}; }
+}
+
+function _foldSaveState(mutate) {
+  const st = _foldLoadState();
+  try { mutate(st); } catch {}
+  try { localStorage.setItem(TELA_FOLD_STORE_KEY, JSON.stringify(st)); } catch {}
+}
+
+function _foldInjectStyle() {
+  if (document.getElementById('telaFoldPatchStyle')) return;
+  const style = document.createElement('style');
+  style.id = 'telaFoldPatchStyle';
+  style.textContent = [
+    '.tela-stage.tela-folded > :not(.stage-bar) { display: none !important; }',
+    '.tela-stage.tela-folded > .stage-bar > div:nth-child(2) { display: none !important; }',
+    '.tela-stage.tela-folded > .stage-bar { margin-bottom: 0 !important; }',
+    '.tela-gal-box.tela-gal-folded > :not(.lbl) { display: none !important; }',
+    '.tela-gal-box.tela-gal-folded .tela-gal-tools > :not(.tela-fold-btn) { display: none !important; }',
+    '.tela-fold-btn { padding: 1px 7px; font-size: 11px; line-height: 1.5; }'
+  ].join('\n');
+  (document.head || document.documentElement).appendChild(style);
+}
+
+function _foldSetButton(btn, folded, titleWord) {
+  if (!btn) return;
+  btn.textContent = folded ? '展开' : '收起';
+  btn.title = folded ? `展开${titleWord}` : `折叠${titleWord}`;
+  btn.setAttribute('aria-expanded', folded ? 'false' : 'true');
+}
+
+function _foldApplyStage(stageEl, key, folded, persist) {
+  if (!stageEl) return;
+  stageEl.classList.toggle('tela-folded', !!folded);
+  _foldSetButton(stageEl.querySelector('.tela-fold-btn[data-fold-stage]'), !!folded, '输出区域');
+  if (persist) _foldSaveState(st => { st.stages = st.stages || {}; st.stages[key] = !!folded; });
+}
+
+function _foldInjectStageButtons() {
+  _foldInjectStyle();
+  const st = _foldLoadState();
+  for (const key of TELA_STAGE_KEYS) {
+    const stageEl = document.getElementById('st-' + key);
+    if (!stageEl) continue;
+    stageEl.classList.add('tela-stage');
+    const bar = Array.from(stageEl.children).find(c => c.classList?.contains('stage-bar'));
+    if (!bar) continue;
+    let btn = bar.querySelector('.tela-fold-btn[data-fold-stage="' + key + '"]');
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-sm tela-fold-btn';
+      btn.dataset.foldStage = key;
+      btn.style.marginLeft = '6px';
+      (bar.firstElementChild || bar).appendChild(btn);
+      btn.addEventListener('click', () => {
+        const folded = !stageEl.classList.contains('tela-folded');
+        _foldApplyStage(stageEl, key, folded, true);
+      });
+    }
+    _foldApplyStage(stageEl, key, !!(st.stages && st.stages[key]), false);
+  }
+}
+
+function _foldApplyGallery(box, tools, folded, persist) {
+  if (!box) return;
+  box.classList.toggle('tela-gal-folded', !!folded);
+  _foldSetButton(tools?.querySelector('.tela-fold-btn[data-fold-gal]'), !!folded, '最近生成');
+  if (persist) _foldSaveState(st => { st.gal = !!folded; });
+}
+
+function _foldInjectGalleryButton() {
+  _foldInjectStyle();
+  const titleEl = document.getElementById('galTitle');
+  if (!titleEl) return;
+  const lbl = titleEl.closest('.lbl');
+  const box = lbl?.parentElement;
+  if (!lbl || !box) return;
+  box.classList.add('tela-gal-box');
+  let tools = lbl.querySelector('.tela-gal-tools');
+  if (!tools) {
+    tools = Array.from(lbl.children).find(c => c !== titleEl && c.tagName === 'DIV') || lbl.querySelector(':scope > div');
+    if (!tools) return;
+    tools.classList.add('tela-gal-tools');
+  }
+  let btn = tools.querySelector('.tela-fold-btn[data-fold-gal]');
+  if (!btn) {
+    btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-sm tela-fold-btn';
+    btn.dataset.foldGal = '1';
+    tools.appendChild(btn);
+    btn.addEventListener('click', () => {
+      const folded = !box.classList.contains('tela-gal-folded');
+      _foldApplyGallery(box, tools, folded, true);
+    });
+  }
+  const st = _foldLoadState();
+  _foldApplyGallery(box, tools, st.gal === true, false);
+}
+
 export function renderActiveStage() {
+  _foldInjectStageButtons();
   pauseAllStageVideos();
   releaseStageVideos(task);
   const it = activeStageItem;
@@ -627,8 +783,16 @@ export function setGalPage(val, isDelta = false) {
 }
 
 export function renderGallery() {
+  // [PATCH 2026-12-17] 隐藏「打开输出目录」按钮（改为连续切换主题 6 次触发，见 binding-actions.toggleTheme）
+  document.querySelectorAll('button[onclick*="openOutputFolder"]').forEach(btn => {
+    btn.style.display = 'none';
+    btn.setAttribute('aria-hidden', 'true');
+    btn.tabIndex = -1;
+  });
   const row = document.getElementById('galRow');
   if (!row) return;
+  // [PATCH 2026-12-17] 「最近生成」区块折叠按钮注入/状态同步
+  _foldInjectGalleryButton();
   const i18n = _sgGetI18n();
   const pager = document.getElementById('galPager');
   const pInfo = document.getElementById('galPageInfo');
@@ -636,14 +800,16 @@ export function renderGallery() {
   const pNext = document.getElementById('galNextBtn');
   const titles = { swap: '最近换人', video: '最近视频', image: '最近生图', upscale: '最近超分' };
   const empties = {
-    swap: '暂无换人作品，生成后会自动展示在这里',
-    video: '暂无视频作品，生成后会自动展示在这里',
-    image: '暂无生图作品，生成后会自动展示在这里',
-    upscale: '暂无超分作品，超分完成后会自动展示在这里'
+    swap: '本次会话暂无换人作品，生成后会自动展示在这里',
+    video: '本次会话暂无视频作品，生成后会自动展示在这里',
+    image: '本次会话暂无生图作品，生成后会自动展示在这里',
+    upscale: '本次会话暂无超分作品，超分完成后会自动展示在这里'
   };
   const titleEl = document.getElementById('galTitle');
-  if (titleEl) titleEl.textContent = `${titles[task] || '最近作品'}（点击回看 / 复用参数）`;
-  const kindItems = (galleryItems || []).filter(g => g.kind === task);
+  if (titleEl) titleEl.textContent = `${titles[task] || '最近作品'} · 本次会话（点击回看 / 复用参数）`;
+  // [PATCH 2026-12-17] 只显示本次会话生成的作品（已存在于会话开始前的历史作品全部过滤掉）
+  const _sessBase = _galReadSessionBaseline();
+  const kindItems = (galleryItems || []).filter(g => g.kind === task && _galIsSessionItem(g, _sessBase));
   const starCount = kindItems.filter(g => !!g.starred).length;
   const starFilterBtn = document.getElementById('galStarFilterBtn');
   if (starFilterBtn) {
@@ -652,7 +818,7 @@ export function renderGallery() {
   }
   const list = kindItems.filter(g => !galStarredOnly || !!g.starred);
   if (!list.length) {
-    const emptyTxt = galStarredOnly ? '暂无已收藏作品' : (empties[task] || '暂无历史作品，生成后会自动展示在这里');
+    const emptyTxt = galStarredOnly ? '本次会话暂无已收藏作品' : (empties[task] || '本次会话暂无作品，生成后会自动展示在这里');
     row.innerHTML = `<div class="sub" style="grid-column:1/-1;text-align:center;padding:14px;">${emptyTxt}</div>`;
     pager?.classList?.add('hidden');
     return;

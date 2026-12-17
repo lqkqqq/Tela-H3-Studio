@@ -14,6 +14,16 @@ Tela Studio is an unofficial local web workbench for [sfumato-ai/tela](https://g
 
 ---
 
+## Enhancements in This Branch (Personal Custom Build)
+
+> Based on the official v0.5.4 release (adapted for tela engine v0.5.24) — an experience-focused customization. Models and generation capabilities are unchanged.
+
+- **Session-only recent works**: "Recent Videos / Images / Swaps / Upscales" now show only items generated during the current browser session instead of mixing in older history. Survives page reloads; resets when the tab is closed.
+- **Cleaner toolbar**: The "Open Output Folder" button is hidden. To open the output folder, quickly toggle the dark / light theme button in the top-right corner 6 times in a row (within about 2 seconds between clicks).
+- **Collapsible panels**: The current output stages (Swap compare, Video result, Hi-Res lightbox, Upscale stage) and the "Recent Generations" card can be collapsed / expanded with one click, and the collapsed state is remembered across reloads.
+- **Fixed generation encoding error**: On some Windows machines, generation (especially high-resolution images) could fail immediately with a text-encoding error caused by the system environment — fixed.
+- **No more slow startup with optical drives**: A blank optical drive or card reader no longer makes the page hang for a long time while loading.
+
 ## Language Support / 多语言支持
 
 **English, 简体中文, and 繁體中文** are built into both **Beginner** and **Pro** workspaces across **Character Swap, Video Generation, and High-Resolution Images**.

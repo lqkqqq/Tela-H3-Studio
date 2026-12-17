@@ -520,9 +520,24 @@ export function setTheme(pref) {
 
 export const applyTheme = setTheme;
 
+// [PATCH 2026-12-17] 连续切换主题 6 次（每次间隔 ≤ 2 秒）触发「打开输出目录」，替代原工具栏按钮
+let _themeToggleBurst = 0;
+let _themeToggleLastAt = 0;
 export function toggleTheme() {
   const curEffective = resolveEffectiveTheme(getThemePref());
   setTheme(curEffective === 'dark' ? 'light' : 'dark');
+  const now = Date.now();
+  if (now - _themeToggleLastAt > 2000) _themeToggleBurst = 0;
+  _themeToggleLastAt = now;
+  _themeToggleBurst += 1;
+  if (_themeToggleBurst >= 6) {
+    _themeToggleBurst = 0;
+    _themeToggleLastAt = 0;
+    const fn = globalThis.openOutputFolder;
+    if (typeof fn === 'function') {
+      try { const r = fn(); r?.catch?.(() => {}); } catch {}
+    }
+  }
 }
 
 export function buildThumbUrl(url, ver = '', w = 360) {
