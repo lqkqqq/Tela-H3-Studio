@@ -895,8 +895,21 @@ def list_windows_drives() -> list[dict[str, Any]]:
     root_dir = app_attr("ROOT_DIR", DEFAULT_CONTEXT.ROOT_DIR)
     drives: list[dict[str, Any]] = []
     if os_mod.name == "nt":
+        # [PATCH 2026-12-17] 光驱跳过：空光驱/无盘光驱会让 Path.exists() 卡很久（~40s+）。
+        # 先用 GetDriveTypeW 判断，仅保留 DRIVE_FIXED(3) / DRIVE_REMOTE(4) 才去碰。
+        try:
+            import ctypes as _ctypes
+            _get_drive_type = _ctypes.windll.kernel32.GetDriveTypeW
+            _get_drive_type.argtypes = [_ctypes.c_wchar_p]
+            _get_drive_type.restype = _ctypes.c_uint
+        except Exception:
+            _get_drive_type = None
         for letter in "CDEFGHIJ":
             root = Path(f"{letter}:\\")
+            if _get_drive_type is not None:
+                raw_type = _get_drive_type(f"{letter}:\\")
+                if raw_type not in (3, 4):
+                    continue
             if root.exists():
                 try:
                     usage = shutil_mod.disk_usage(str(root))

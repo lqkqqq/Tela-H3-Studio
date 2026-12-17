@@ -544,7 +544,24 @@ class TaskManager:
                 self.log(f"[ENV] {env_summary}")
 
         app_attr("inject_nvidia_cuda_paths", inject_nvidia_cuda_paths)()
-        merged_env = dict(os_mod.environ)
+        # [PATCH 2026-12-17] 环境白名单重建：防止继承环境中的 Unicode 变量（CUDA_PATH/CODEBUDDY_*/PWD 等）
+        # 触发 tela.exe 初始化 GBK 转换崩溃 "No mapping for the Unicode character exists..."。
+        # 实测白名单环境下中文 exe/cwd/ref 路径可正常工作，无需 junction 或路径中转。
+        _keep = ("PATH", "SystemRoot", "SystemDrive", "windir", "USERPROFILE", "HOMEPATH",
+                 "TEMP", "TMP", "ComSpec", "NUMBER_OF_PROCESSORS", "CUDA_DEVICE_ORDER",
+                 "TELA_MODELS", "TELA_PREVIEW_PROTO", "TERM")
+        merged_env = {}
+        for _k in _keep:
+            _v = os_mod.environ.get(_k, "")
+            if not _v:
+                continue
+            if _k == "PATH":
+                _v = os_mod.pathsep.join(p for p in _v.split(os_mod.pathsep) if p and p.isascii())
+                if not _v:
+                    continue
+            elif not _v.isascii():
+                continue
+            merged_env[_k] = _v
         merged_env["PYTHONUNBUFFERED"] = "1"
         merged_env["PYTHONUTF8"] = "1"
         merged_env["PYTHONIOENCODING"] = "utf-8"
