@@ -533,9 +533,18 @@ export function toggleTheme() {
   if (_themeToggleBurst >= 6) {
     _themeToggleBurst = 0;
     _themeToggleLastAt = 0;
+    // [FIX 2026-12-18] 全局 openOutputFolder 依赖模块末尾 registerActions 挂载，
+    // 加载时序异常时会是 undefined，导致连点静默失败。改为内置等价实现兜底：
+    // 直接请求 /api/open-folder（与 stage-gallery.openOutputFolder 函数体一致）。
+    const doOpen = () => {
+      try { return fetch('/api/open-folder', { method: 'POST' }).catch(() => {}); }
+      catch { return undefined; }
+    };
     const fn = globalThis.openOutputFolder;
     if (typeof fn === 'function') {
-      try { const r = fn(); r?.catch?.(() => {}); } catch {}
+      try { const r = fn(); r?.catch?.(() => {}); } catch { doOpen(); }
+    } else {
+      doOpen();
     }
   }
 }
